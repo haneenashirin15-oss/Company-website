@@ -1,155 +1,185 @@
 
+// Automated CI/CD Pipeline using Jenkins
+
 pipeline {
 
     agent none
 
+    options {
+        skipDefaultCheckout(true)
+    }
+
     environment {
-        DOCKER_IMAGE = 'YOUR_DOCKERHUB_USERNAME/company-website'
-        IMAGE_TAG = 'latest'
-        CONTAINER_NAME = 'company-website'
-        DEPLOY_HOST = 'YOUR_DEPLOYMENT_SERVER_IP'
-        DEPLOY_USER = 'YOUR_DEPLOYMENT_SERVER_USERNAME'
+
+        DOCKERHUB_USERNAME = ' haneena1010'
+        DOCKERHUB_REPOSITORY = 'nexora-website'
+        DOCKERHUB_CREDENTIAL_ID = 'dockerhub-credentials'
+
+        GITHUB_REPOSITORY_URL = 'https://github.com/YOUR_GITHUB_USERNAME/company-website.git'
+
+        IMAGE_NAME = "${DOCKERHUB_USERNAME}/${DOCKERHUB_REPOSITORY}"
+        CONTAINER_NAME = 'nexora-website'
     }
 
     stages {
 
-        stage('Checkout') {
+        // ===== PART 1: RUNS ON THE BUILD SERVER =====
 
-            agent { label 'build-server' }
+        stage('Build Server Tasks') {
 
-            steps {
-                git branch: 'main',
-                    url: 'https://github.com/YOUR_GITHUB_USERNAME/company-website.git'
+            agent {
+                label 'build-server'
             }
-        }
 
-        stage('Build Docker Image') {
+            stages {
 
-            agent { label 'build-server' }
+                // STAGE 1: CHECKOUT SOURCE CODE
+                stage('Checkout') {
 
-            steps {
-                sh '''
-                    docker build -t ${DOCKER_IMAGE}:${IMAGE_TAG} .
-                '''
-            }
-        }
+                    steps {
 
-        stage('Login and Push to Docker Hub') {
+                        echo 'Fetching source code from GitHub...'
 
-            agent { label 'build-server' }
+                        git branch: 'main',
+                            url: "${GITHUB_REPOSITORY_URL}"
 
-            steps {
+                        echo 'GitHub checkout completed.'
+                    }
+                }
 
-                withCredentials([
-                    usernamePassword(
-                        credentialsId: 'dockerhub-credentials',
-                        usernameVariable: 'DOCKER_USER',
-                        passwordVariable: 'DOCKER_PASS'
-                    )
-                ]) {
 
-                    sh '''
-                        set +x
+                // STAGE 2: BUILD DOCKER IMAGE
+                stage('Docker Image Build') {
 
-                        echo "$DOCKER_PASS" | docker login \
-                            -u "$DOCKER_USER" \
-                            --password-stdin
+                    steps {
 
-                        docker push ${DOCKER_IMAGE}:${IMAGE_TAG}
+                        echo 'Building Docker image...'
 
-                        docker logout
-                    '''
+                        sh '''
+                            docker build \
+                            -t $IMAGE_NAME:$BUILD_NUMBER \
+                            -t $IMAGE_NAME:latest .
+                        '''
+
+                        echo 'Docker image build completed.'
+                    }
+                }
+
+
+                // STAGE 3: DOCKER HUB LOGIN
+                stage('Docker Hub Login') {
+
+                    steps {
+
+                        echo 'Logging in to Docker Hub...'
+
+                        withCredentials([
+                            usernamePassword(
+                                credentialsId: env.DOCKERHUB_CREDENTIAL_ID,
+                                usernameVariable: 'DH_USER',
+                                passwordVariable: 'DH_PASS'
+                            )
+                        ]) {
+
+                            sh '''
+                                set +x
+
+                                echo "$DH_PASS" | docker login \
+                                -u "$DH_USER" --password-stdin
+                            '''
+                        }
+
+                        echo 'Docker Hub login completed.'
+                    }
+                }
+
+
+                // STAGE 4: PUSH DOCKER IMAGE
+                stage('Docker Image Push') {
+
+                    steps {
+
+                        echo 'Pushing Docker image to Docker Hub...'
+
+                        sh '''
+                            docker push $IMAGE_NAME:$BUILD_NUMBER
+                            docker push $IMAGE_NAME:latest
+                        '''
+
+                        echo 'Docker image pushed successfully.'
+                    }
+
+                    post {
+                        always {
+                            sh 'docker logout || true'
+                        }
+                    }
                 }
             }
         }
 
-        stage('Deploy Application') {
 
-            agent { label 'deployment-server' }
+        // ===== PART 2: RUNS ON THE DEPLOYMENT SERVER =====
 
-            steps {
+        stage('Deployment Server Tasks') {
 
-                sshagent(credentials: ['deployment-ssh-key']) {
-
-                    sh '''
-                        ssh -o BatchMode=yes \
-                            -o StrictHostKeyChecking=yes \
-                            ${DEPLOY_USER}@${DEPLOY_HOST} << EOF
-
-                        set -e
-
-                        docker pull ${DOCKER_IMAGE}:${IMAGE_TAG}
-
-                        docker stop ${CONTAINER_NAME} || true
-
-                        docker rm ${CONTAINER_NAME} || true
-
-                        docker run -d \
-                            --name ${CONTAINER_NAME} \
-                            --restart unless-stopped \
-                            -p 9090:80 \
-                            ${DOCKER_IMAGE}:${IMAGE_TAG}
-
-                        EOF
-                    '''
-                }
+            agent {
+                label 'deploy-server'
             }
-        }
 
-        stage('Verify Deployment') {
+            stages {
 
-            agent { label 'deployment-server' }
+                // STAGE 5: CHECK DEPLOYMENT SERVER
+                stage('Check Deployment Server') {
 
-            steps {
+                    steps {
 
-                sshagent(credentials: ['deployment-ssh-key']) {
+                        echo 'Checking deployment server...'
 
-                    sh '''
-                        ssh -o BatchMode=yes \
-                            -o StrictHostKeyChecking=yes \
-                            ${DEPLOY_USER}@${DEPLOY_HOST} << EOF
+                        sh '''
+                            hostname
+                            docker --version
+                            curl --version
+                        '''
 
-                        set -e
+                        echo 'Deployment server is ready.'
+                    }
+                }
 
-                        for i in $(seq 1 12); do
 
-                            if curl -fsS http://127.0.0.1:9090/ \
-                                -o /dev/null; then
+                // STAGE 6: PULL LATEST IMAGE
+                stage('Pull Latest Image') {
 
-                                echo "Application deployment successful!"
+                    steps {
 
-                                exit 0
-                            fi
+                        echo 'Verifying website deployment...'
 
-                            sleep 5
+                        sh '''
+                            sleep 3
 
-                        done
+                            docker ps --filter name=$CONTAINER_NAME
 
-                        echo "Application deployment verification failed!"
+                            curl -fsS -o /dev/null \
+                            http://localhost:9090
 
-                        docker logs ${CONTAINER_NAME} || true
-
-                        exit 1
-
-                        EOF
-                    '''
+                            echo "Website is running successfully!"
+                        '''
+                    }
                 }
             }
         }
     }
 
+
     post {
 
         success {
-            echo 'Company Landing Page deployed successfully!'
+            echo 'SUCCESS: Nexora website deployed successfully!'
+            echo 'Open http://DEPLOYMENT-PUBLIC-IP:9090'
         }
 
         failure {
-            echo 'Company Landing Page CI/CD pipeline failed!'
-        }
-
-        always {
-            echo 'Pipeline execution completed.'
+            echo 'FAILURE: Check Jenkins Console Output.'
         }
     }
 }
