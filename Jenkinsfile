@@ -1,5 +1,6 @@
 
-// Automated CI/CD Pipeline using Jenkins
+// Jenkinsfile - Project 02
+// Replace the placeholder values in the environment block.
 
 pipeline {
 
@@ -11,19 +12,23 @@ pipeline {
 
     environment {
 
-        DOCKERHUB_USERNAME = ' haneena1010'
-        DOCKERHUB_REPOSITORY = 'nexora-website'
+        DOCKERHUB_USERNAME = 'DOCKERHUB_USERNAME'
+        DOCKERHUB_REPOSITORY = 'DOCKERHUB_REPOSITORY'
+
         DOCKERHUB_CREDENTIAL_ID = 'dockerhub-credentials'
 
-        GITHUB_REPOSITORY_URL = 'https://github.com/YOUR_GITHUB_USERNAME/company-website.git'
+        GITHUB_REPOSITORY_URL = 'GITHUB_REPOSITORY_URL'
 
         IMAGE_NAME = "${DOCKERHUB_USERNAME}/${DOCKERHUB_REPOSITORY}"
-        CONTAINER_NAME = 'nexora-website'
+
+        CONTAINER_NAME = 'company-website'
     }
 
     stages {
 
-        // ===== PART 1: RUNS ON THE BUILD SERVER =====
+        // ==========================================
+        // PART 1: RUNS ON THE BUILD SERVER
+        // ==========================================
 
         stage('Build Server Tasks') {
 
@@ -33,153 +38,221 @@ pipeline {
 
             stages {
 
-                // STAGE 1: CHECKOUT SOURCE CODE
                 stage('Checkout') {
 
                     steps {
 
-                        echo 'Fetching source code from GitHub...'
-
                         git branch: 'main',
                             url: "${GITHUB_REPOSITORY_URL}"
 
-                        echo 'GitHub checkout completed.'
                     }
                 }
 
-
-                // STAGE 2: BUILD DOCKER IMAGE
                 stage('Docker Image Build') {
 
                     steps {
 
-                        echo 'Building Docker image...'
-
                         sh '''
                             docker build \
-                            -t $IMAGE_NAME:$BUILD_NUMBER \
-                            -t $IMAGE_NAME:latest .
+                                -t $IMAGE_NAME:$BUILD_NUMBER \
+                                -t $IMAGE_NAME:latest .
                         '''
 
-                        echo 'Docker image build completed.'
                     }
                 }
 
-
-                // STAGE 3: DOCKER HUB LOGIN
                 stage('Docker Hub Login') {
 
                     steps {
 
-                        echo 'Logging in to Docker Hub...'
-
-                        withCredentials([
-                            usernamePassword(
-                                credentialsId: env.DOCKERHUB_CREDENTIAL_ID,
-                                usernameVariable: 'DH_USER',
-                                passwordVariable: 'DH_PASS'
-                            )
-                        ]) {
+                        withCredentials([usernamePassword(
+                            credentialsId: env.DOCKERHUB_CREDENTIAL_ID,
+                            usernameVariable: 'DH_USER',
+                            passwordVariable: 'DH_PASS'
+                        )]) {
 
                             sh '''
                                 set +x
 
                                 echo "$DH_PASS" | docker login \
-                                -u "$DH_USER" --password-stdin
+                                    -u "$DH_USER" \
+                                    --password-stdin
                             '''
                         }
 
-                        echo 'Docker Hub login completed.'
                     }
                 }
 
-
-                // STAGE 4: PUSH DOCKER IMAGE
                 stage('Docker Image Push') {
 
                     steps {
 
-                        echo 'Pushing Docker image to Docker Hub...'
-
                         sh '''
                             docker push $IMAGE_NAME:$BUILD_NUMBER
+
                             docker push $IMAGE_NAME:latest
                         '''
 
-                        echo 'Docker image pushed successfully.'
                     }
 
                     post {
+
                         always {
+
                             sh 'docker logout || true'
+
                         }
                     }
                 }
             }
         }
 
-
-        // ===== PART 2: RUNS ON THE DEPLOYMENT SERVER =====
+        // ==========================================
+        // PART 2: RUNS ON THE DEPLOYMENT SERVER
+        // ==========================================
 
         stage('Deployment Server Tasks') {
 
             agent {
-                label 'deploy-server'
+                label 'deployment-server'
             }
 
             stages {
 
-                // STAGE 5: CHECK DEPLOYMENT SERVER
                 stage('Check Deployment Server') {
 
                     steps {
 
-                        echo 'Checking deployment server...'
-
                         sh '''
                             hostname
+
                             docker --version
-                            curl --version
                         '''
 
-                        echo 'Deployment server is ready.'
                     }
                 }
 
+                stage('Docker Hub Login') {
 
-                // STAGE 6: PULL LATEST IMAGE
+                    steps {
+
+                        withCredentials([usernamePassword(
+                            credentialsId: env.DOCKERHUB_CREDENTIAL_ID,
+                            usernameVariable: 'DH_USER',
+                            passwordVariable: 'DH_PASS'
+                        )]) {
+
+                            sh '''
+                                set +x
+
+                                echo "$DH_PASS" | docker login \
+                                    -u "$DH_USER" \
+                                    --password-stdin
+                            '''
+
+                        }
+
+                    }
+                }
+
                 stage('Pull Latest Image') {
 
                     steps {
 
-                        echo 'Verifying website deployment...'
+                        sh '''
+                            docker pull $IMAGE_NAME:latest
+                        '''
+
+                    }
+                }
+
+                stage('Stop Old Container') {
+
+                    steps {
+
+                        sh '''
+                            docker stop $CONTAINER_NAME || true
+
+                            docker rm $CONTAINER_NAME || true
+                        '''
+
+                    }
+                }
+
+                stage('Run New Container') {
+
+                    steps {
+
+                        sh '''
+                            docker run -d \
+                                --name $CONTAINER_NAME \
+                                --restart unless-stopped \
+                                -p 9090:80 \
+                                $IMAGE_NAME:latest
+                        '''
+
+                    }
+                }
+
+                stage('Verify Deployment') {
+
+                    steps {
 
                         sh '''
                             sleep 3
 
                             docker ps --filter name=$CONTAINER_NAME
 
-                            curl -fsS -o /dev/null \
-                            http://localhost:9090
+                            curl -fsS \
+                                -o /dev/null \
+                                http://localhost:9090
 
                             echo "Website is running successfully!"
                         '''
+
                     }
+                }
+            }
+
+            post {
+
+                always {
+
+                    sh 'docker logout || true'
+
                 }
             }
         }
     }
 
-
     post {
 
         success {
-            echo 'SUCCESS: Nexora website deployed successfully!'
-            echo 'Open http://DEPLOYMENT-PUBLIC-IP:9090'
+
+            echo '''
+            Deployment Successful!
+
+            Open:
+            http://DEPLOYMENT_SERVER_PUBLIC_IP:9090
+            '''
+
         }
 
         failure {
-            echo 'FAILURE: Check Jenkins Console Output.'
+
+            echo '''
+            Deployment Failed!
+
+            Check Jenkins Console Output
+            to identify the failed stage.
+            '''
+
+        }
+
+        always {
+
+            echo 'Pipeline execution completed.'
+
         }
     }
 }
